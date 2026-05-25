@@ -58,15 +58,87 @@ audioWorker.onmessage = function(e) {
     }
 };
 
-// Mock Audio Feed Generator (Simulating Web Audio API Stream for localized running)
-function simulateAudioStream() {
-    const mockBuffer = new Float32Array(128);
-    for(let i=0; i<128; i++) {
-        mockBuffer[i] = Math.sin(Date.now() * 0.005 + i) * Math.random();
+// --- REAL-TIME AUDIO INGESTION PIPELINE ---
+
+let audioContext = null;
+let analyser = null;
+let dataArray = null;
+
+async function initMicrophoneStream() {
+    try {
+        // 1. Request user permission to access the hardware microphone
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        
+        // 2. Initialize the Audio Context graph
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioContext.createMediaStreamSource(stream);
+        
+        // 3. Create an Analyser Node to extract frequency math
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 256; // Fast Fourier Transform size (determines frequency bin count)
+        
+        // Connect the microphone stream directly into our analyzer node
+        source.connect(analyser);
+        
+        // Allocate a flat Uint8Array matching the frequency bin count (128 elements)
+        const bufferLength = analyser.frequencyBinCount;
+        dataArray = new Uint8Array(bufferLength);
+        
+        console.log("Microphone stream successfully linked to Engine pipeline.");
+        
+        // Start the background data transmission loop
+        streamAudioData();
+        
+    } catch (err) {
+        console.error("Microphone access denied or unsupported:", err);
+        alert("Please allow microphone access to drive the animation engine with real input!");
     }
-    audioWorker.postMessage({ type: 'PROCESS_AUDIO_FRAME', buffer: mockBuffer });
 }
-setInterval(simulateAudioStream, 32); // Feed audio frame calculations at ~30Hz
+
+function streamAudioData() {
+    if (!analyser) return;
+    
+    // Copy the absolute current real-time frequency data into our flat array
+    analyser.getByteFrequencyData(dataArray);
+    
+    // Convert to Float32Array so it is completely normalized for the Web Worker math
+    const floatBuffer = new Float32Array(dataArray.length);
+    for (let i = 0; i < dataArray.length; i++) {
+        floatBuffer[i] = dataArray[i] / 255.0; // Normalize data bounds exactly between 0.0 and 1.0
+    }
+    
+    // Transfer the live byte stream straight to the background processing worker
+    audioWorker.postMessage({ type: 'PROCESS_AUDIO_FRAME', buffer: floatBuffer });
+    
+    // Schedule the next audio sampling pass to match the browser's render cadence
+    requestAnimationFrame(streamAudioData);
+}
+
+// Add an interactive overlay trigger to bypass the browser's strict audio autoplay block
+function createUIOverlay() {
+    const btn = document.createElement('button');
+    btn.innerText = "Click to Activate Real-Time Input";
+    btn.style.position = 'absolute';
+    btn.style.top = '20px';
+    btn.style.left = '20px';
+    btn.style.padding = '12px 24px';
+    btn.style.background = '#1e1e2f';
+    btn.style.color = '#fff';
+    btn.style.border = '1px solid #444';
+    btn.style.borderRadius = '4px';
+    btn.style.cursor = 'pointer';
+    btn.style.zIndex = '9999';
+    
+    btn.onclick = function() {
+        initMicrophoneStream();
+        btn.remove(); // Remove button once the engine ignites
+    };
+    
+    document.body.appendChild(btn);
+}
+
+// Initialize the interactive activator
+createUIOverlay();
 
 // Zero-Allocation Render Loop running at maximum hardware display rate
 function runRenderEngine() {
